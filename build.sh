@@ -60,7 +60,8 @@ create_environment() {
   fi
 }
 # Both platforms compile Wine's Windows side with the same compiler.
-pe_compiler=(clang=23.1.7 lld=23.1.7)
+# Without llvm-tools, Wine falls back to the host's GNU dlltool and lld rejects the import libraries.
+pe_compiler=(clang=23.1.7 lld=23.1.7 llvm-tools=23.1.7)
 
 case "$(uname -s)" in
   Darwin)
