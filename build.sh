@@ -67,7 +67,7 @@ case "$(uname -s)" in
   Darwin)
     platform=macos
     # The runtime libraries are bundled with Wine, so they live apart from the build tools.
-    create_environment runtime freetype=2.15.0 gnutls=3.8.13
+    create_environment runtime freetype=2.15.0 gnutls=3.8.13 zstd=1.6.0
     create_environment tools bison=3.8.2 flex=2.6.4 make pkg-config=0.29.2 "${pe_compiler[@]}"
 
     export PATH="$work/tools/bin:/usr/bin:/bin:/usr/sbin:/sbin"
