@@ -1,0 +1,65 @@
+name: build
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang lld llvm flex bison pkg-config \
+            libfreetype-dev libgnutls28-dev libx11-dev libxcomposite-dev libxcursor-dev \
+            libxext-dev libxfixes-dev libxi-dev libxinerama-dev libxrandr-dev libxrender-dev
+      - name: Install Rosetta
+        if: runner.os == 'macOS'
+        run: softwareupdate --install-rosetta --agree-to-license
+      - run: ./build.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wine-${{ runner.os }}
+          path: build/dist/*.tar.xz
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          source version.env
+          tag="$WINE_VERSION-$REVISION"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists. Change version.env to publish a new one."
+            exit 0
+          fi
+          (cd dist && sha256sum *.tar.xz > SHA256SUMS)
+          flags=()
+          if [[ "$WINE_VERSION" == *-rc* ]]; then flags+=(--prerelease); fi
+          gh release create "$tag" dist/* --target "$GITHUB_SHA" --title "Wine $tag" \
+            --notes "Upstream Wine $WINE_VERSION with the patches in this repository." "${flags[@]}"

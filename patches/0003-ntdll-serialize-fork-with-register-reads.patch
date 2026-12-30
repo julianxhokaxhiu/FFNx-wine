@@ -1,0 +1,49 @@
+diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+index b86bef7..98086e2 100644
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -6947,6 +6958,25 @@ NTSTATUS WINAPI NtFlushInstructionCache( HANDLE handle, const void *addr, SIZE_T
+ 
+ #ifdef __APPLE__
+ 
++/* Rosetta deadlocks when a thread forks while another one reads thread registers. */
++static pthread_mutex_t fork_mutex = PTHREAD_MUTEX_INITIALIZER;
++static pthread_once_t fork_once = PTHREAD_ONCE_INIT;
++
++static void lock_fork(void)
++{
++    pthread_mutex_lock( &fork_mutex );
++}
++
++static void unlock_fork(void)
++{
++    pthread_mutex_unlock( &fork_mutex );
++}
++
++static void init_fork_lock(void)
++{
++    pthread_atfork( lock_fork, unlock_fork, unlock_fork );
++}
++
+ /**********************************************************************
+  *           NtFlushProcessWriteBuffers  (NTDLL.@)
+  */
+@@ -6956,6 +6986,8 @@ NTSTATUS WINAPI NtFlushProcessWriteBuffers(void)
+     mach_msg_type_number_t count, i;
+     thread_act_array_t threads;
+ 
++    pthread_once( &fork_once, init_fork_lock );
++
+     /* Get references to all threads of this process */
+     if (task_threads( mach_task_self(), &threads, &count )) return STATUS_SUCCESS;
+ 
+@@ -6966,7 +6998,9 @@ NTSTATUS WINAPI NtFlushProcessWriteBuffers(void)
+         uintptr_t sp;
+ 
+         /* Request the thread's register pointer values to force the thread to go through a memory barrier */
++        pthread_mutex_lock( &fork_mutex );
+         thread_get_register_pointer_values( threads[i], &sp, &reg_count, reg_values );
++        pthread_mutex_unlock( &fork_mutex );
+         mach_port_deallocate( mach_task_self(), threads[i] );
+     }
+     vm_deallocate( mach_task_self(), (vm_address_t)threads, count * sizeof(threads[0]) );
