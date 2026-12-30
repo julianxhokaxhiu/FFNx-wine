@@ -88,6 +88,10 @@ esac
 
 export CFLAGS="-O2" CROSSCFLAGS="-O2"
 mkdir -p "$work/obj" "$work/dist"
+# Build tools such as sfnt2fon run from the build tree, where the rpath resolves to $work/obj.
+if [[ "$platform" == macos ]]; then
+  ln -sf "$work/runtime/lib/"*.dylib "$work/obj/"
+fi
 cd "$work/obj"
 if [[ ! -f Makefile ]]; then
   ${run[@]+"${run[@]}"} /bin/sh "$source_dir/configure" "${options[@]}"
