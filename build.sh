@@ -34,29 +34,40 @@ options=(--prefix=/wine --enable-archs=i386,x86_64 --disable-tests --with-freety
   --without-krb5 --without-netapi --without-pcap --without-sane --without-sdl --without-usb
   --without-v4l2 --without-vulkan)
 
+case "$(uname -s)-$(uname -m)" in
+  Darwin-arm64) mamba_platform=osx-arm64 mamba_hash=488515013ecdeb3756bb81439a58d612866abecd0b3f3bbbc69de5e31a04efff
+    target_platform=osx-64 ;;
+  Darwin-x86_64) mamba_platform=osx-64 mamba_hash=0d6a447ffb45a422089b10da0ee284a975e3c511e8445d561ce527626c542324
+    target_platform=osx-64 ;;
+  Linux-x86_64) mamba_platform=linux-64 mamba_hash=73ffc9f5294c552c6abf3c647a014e3076a19e6dccd01286302e923a1cba9d1d
+    target_platform=linux-64 ;;
+  *)
+    echo "Unsupported host: $(uname -s) $(uname -m)" >&2
+    exit 1
+    ;;
+esac
+download "https://github.com/mamba-org/micromamba-releases/releases/download/2.10.0-1/micromamba-$mamba_platform" \
+  "$work/micromamba" "$mamba_hash"
+chmod +x "$work/micromamba"
+create_environment() {
+  local prefix="$work/$1"
+  shift
+  if [[ ! -f "$prefix/.ready" ]]; then
+    rm -rf "$prefix"
+    MAMBA_ROOT_PREFIX="$work/mamba" "$work/micromamba" create --yes --platform "$target_platform" \
+      --prefix "$prefix" --override-channels --channel conda-forge "$@"
+    touch "$prefix/.ready"
+  fi
+}
+# Both platforms compile Wine's Windows side with the same compiler.
+pe_compiler=(clang=23.1.7 lld=23.1.7)
+
 case "$(uname -s)" in
   Darwin)
     platform=macos
-    case "$(uname -m)" in
-      arm64) mamba_platform=osx-arm64 mamba_hash=488515013ecdeb3756bb81439a58d612866abecd0b3f3bbbc69de5e31a04efff ;;
-      *) mamba_platform=osx-64 mamba_hash=0d6a447ffb45a422089b10da0ee284a975e3c511e8445d561ce527626c542324 ;;
-    esac
-    download "https://github.com/mamba-org/micromamba-releases/releases/download/2.10.0-1/micromamba-$mamba_platform" \
-      "$work/micromamba" "$mamba_hash"
-    chmod +x "$work/micromamba"
     # The runtime libraries are bundled with Wine, so they live apart from the build tools.
-    create_environment() {
-      local prefix="$work/$1"
-      shift
-      if [[ ! -f "$prefix/.ready" ]]; then
-        rm -rf "$prefix"
-        MAMBA_ROOT_PREFIX="$work/mamba" "$work/micromamba" create --yes --platform osx-64 \
-          --prefix "$prefix" --override-channels --channel conda-forge "$@"
-        touch "$prefix/.ready"
-      fi
-    }
     create_environment runtime freetype=2.15.0 gnutls=3.8.13
-    create_environment tools bison=3.8.2 flex=2.6.4 make pkg-config=0.29.2 clang=23.1.7 lld=23.1.7
+    create_environment tools bison=3.8.2 flex=2.6.4 make pkg-config=0.29.2 "${pe_compiler[@]}"
 
     export PATH="$work/tools/bin:/usr/bin:/bin:/usr/sbin:/sbin"
     export CC="/usr/bin/clang -arch x86_64" CXX="/usr/bin/clang++ -arch x86_64"
@@ -68,16 +79,9 @@ case "$(uname -s)" in
     ;;
   Linux)
     platform=linux
-    if [[ "$(uname -m)" != x86_64 ]]; then
-      echo "Linux builds require an x86_64 host." >&2
-      exit 1
-    fi
-    options+=(--with-mingw=clang --with-x --without-wayland)
+    create_environment tools "${pe_compiler[@]}"
+    options+=(--with-mingw="$work/tools/bin/clang" --with-x --without-wayland)
     run=()
-    ;;
-  *)
-    echo "Unsupported host: $(uname -s)" >&2
-    exit 1
     ;;
 esac
 
