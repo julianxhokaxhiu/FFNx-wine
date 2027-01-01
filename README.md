@@ -15,14 +15,16 @@ This repository contains no Microsoft software.
 
 ## Patches
 
-The base is unmodified upstream Wine source. Patches 0001 to 0003 work around Rosetta, which runs x86 programs on Apple Silicon. Patches 0004 and 0005 speed up builds:
+The base is unmodified upstream Wine source. Patches 0001 to 0003 work around Rosetta, which runs x86 programs on Apple Silicon. Patches 0004 to 0006 speed up builds:
 
 | Patch | Purpose |
 |---|---|
 | [0001](patches/0001-wow64cpu-rosetta2-far-return.patch) | Prevents 32-bit programs from hanging. Taken from CrossOver 26.3.0 ([Wine bug 60034](https://bugs.winehq.org/show_bug.cgi?id=60034)). |
 | [0002](patches/0002-ntdll-commit-cygwin-stacks-under-rosetta.patch) | Prevents Cygwin and MSYS2 programs from hanging. macOS only. |
 | [0003](patches/0003-ntdll-serialize-fork-with-register-reads.patch) | Prevents a deadlock when a process starts children, as MSBuild does. macOS only. |
-| [0004](patches/0004-win32u-load-the-font-list-on-first-use.patch) | Shortens process startup by loading fonts only when a program first uses them. |
+| [0004](patches/0004-win32u-load-the-font-list-on-first-use.patch) | Shortens process startup by loading FreeType and fonts only when a program first uses them. |
+| [0005](patches/0005-ntdll-find-the-system-time-zone-on-macos.patch) | Shortens process startup by finding the system time zone instead of searching all Windows time zones. macOS only. |
+| [0006](patches/0006-ntdll-spawn-processes-without-forking-on-macos.patch) | Shortens process creation by spawning the new process instead of forking the current one. Intel macOS builds only. |
 
 ## Releases
 

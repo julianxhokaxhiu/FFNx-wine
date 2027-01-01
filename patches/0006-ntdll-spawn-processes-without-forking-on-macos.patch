@@ -1,0 +1,223 @@
+--- a/dlls/ntdll/unix/loader.c
++++ b/dlls/ntdll/unix/loader.c
+@@ -482,7 +482,31 @@
+     argv[1] = strdup( wineloader );
+     preloader_exec( argv );
+     return STATUS_INVALID_IMAGE_FORMAT;
++}
++
++
++#ifdef USE_SPAWN_LOADER
++/* same as exec_wineloader, without duplicating the current process first */
++int spawn_wineloader( pid_t *pid, char **argv, char **envp, const posix_spawn_file_actions_t *actions,
++                      const posix_spawnattr_t *attr, WORD machine )
++{
++    int ret = ENOENT;
++
++    if ((argv[1] = get_alternate_wineloader( machine )))
++    {
++        /* new WoW64 builds don't have a loader for the other architecture */
++        if (!access( argv[1], X_OK )) ret = posix_spawn( pid, argv[1], actions, attr, argv + 1, envp );
++        free( argv[1] );
++    }
++    if (ret)
++    {
++        argv[1] = strdup( wineloader );
++        ret = posix_spawn( pid, argv[1], actions, attr, argv + 1, envp );
++        free( argv[1] );
++    }
++    return ret;
+ }
++#endif
+ 
+ 
+ /***********************************************************************
+--- a/dlls/ntdll/unix/process.c
++++ b/dlls/ntdll/unix/process.c
+@@ -27,6 +27,7 @@
+ 
+ #include <errno.h>
+ #include <fcntl.h>
++#include <pthread.h>
+ #include <signal.h>
+ #include <stdarg.h>
+ #include <stdio.h>
+@@ -56,6 +57,9 @@
+ # include <libprocstat.h>
+ #endif
+ #include <unistd.h>
++#ifdef __APPLE__
++# include <crt_externs.h>
++#endif
+ #ifdef HAVE_MACH_MACH_H
+ # include <mach/mach.h>
+ #endif
+@@ -393,9 +397,131 @@
+ static BOOL is_unix_console_handle( HANDLE handle )
+ {
+     return !sync_ioctl( handle, IOCTL_CONDRV_IS_UNIX, NULL, 0, NULL, 0 );
++}
++
++
++#ifdef USE_SPAWN_LOADER
++/* Spawned processes stay our children, so collect the ones that have exited. */
++static void track_child( pid_t pid )
++{
++    static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
++    static pid_t *pids;
++    static unsigned int count, capacity;
++    unsigned int i;
++
++    pthread_mutex_lock( &mutex );
++    for (i = 0; i < count; )
++    {
++        if (waitpid( pids[i], NULL, WNOHANG )) pids[i] = pids[--count];
++        else i++;
++    }
++    if (count == capacity)
++    {
++        unsigned int new_capacity = max( 16, capacity * 2 );
++        pid_t *new_pids = realloc( pids, new_capacity * sizeof(*pids) );
++        if (new_pids)
++        {
++            pids = new_pids;
++            capacity = new_capacity;
++        }
++    }
++    if (count < capacity) pids[count++] = pid;
++    pthread_mutex_unlock( &mutex );
+ }
+ 
++static NTSTATUS posix_spawn_process( const RTL_USER_PROCESS_PARAMETERS *params, int socketfd,
++                                     int unixdir, char *winedebug, const struct pe_image_info *pe_info,
++                                     int stdin_fd, int stdout_fd )
++{
++    static char noexec[] = "WINELOADERNOEXEC=1";
++    posix_spawn_file_actions_t actions;
++    posix_spawnattr_t attr;
++    char socket_env[64], preloader_reserve[64];
++    char **argv, **envp, **env = *_NSGetEnviron(), *extra[4];
++    unsigned int i, j, count = 0, extra_count = 0;
++    short flags = POSIX_SPAWN_SETSIGDEF;
++    WORD machine = pe_info->machine;
++    sigset_t sigdefault;
++    pid_t pid;
++    int err;
+ 
++    if (pe_info->image_flags & IMAGE_FLAGS_ComPlusNativeReady)
++        machine = is_machine_64bit( native_machine ) ? IMAGE_FILE_MACHINE_AMD64 : native_machine;
++
++    extra[extra_count++] = noexec;
++    snprintf( socket_env, sizeof(socket_env), "WINESERVERSOCKET=%u", socketfd );
++    extra[extra_count++] = socket_env;
++    if (winedebug) extra[extra_count++] = winedebug;
++    if (!is_machine_64bit( pe_info->machine ) && pe_info->base && !pe_info->wine_fakedll)
++    {
++        snprintf( preloader_reserve, sizeof(preloader_reserve), "WINEPRELOADRESERVE=%x-%x",
++                  (UINT)pe_info->base, (UINT)(pe_info->base + pe_info->map_size) );
++        extra[extra_count++] = preloader_reserve;
++    }
++
++    while (env[count]) count++;
++    if (!(envp = malloc( (count + extra_count + 1) * sizeof(*envp) ))) return STATUS_NO_MEMORY;
++    for (i = j = 0; i < count; i++)
++    {
++        unsigned int k;
++        for (k = 0; k < extra_count; k++)
++            if (!strncmp( env[i], extra[k], strchr( extra[k], '=' ) - extra[k] + 1 )) break;
++        if (k == extra_count) envp[j++] = env[i];
++    }
++    for (i = 0; i < extra_count; i++) envp[j++] = extra[i];
++    envp[j] = NULL;
++
++    if (!(argv = build_argv( &params->CommandLine, 2 )))
++    {
++        free( envp );
++        return STATUS_NO_MEMORY;
++    }
++
++    posix_spawn_file_actions_init( &actions );
++    posix_spawnattr_init( &attr );
++
++    if ((peb && peb->ProcessParameters &&
++         params->ProcessGroupId != peb->ProcessParameters->ProcessGroupId) ||
++        params->ConsoleHandle == CONSOLE_HANDLE_ALLOC ||
++        params->ConsoleHandle == CONSOLE_HANDLE_ALLOC_NO_WINDOW ||
++        params->ConsoleHandle == NULL)
++    {
++        flags |= POSIX_SPAWN_SETSID;
++        posix_spawn_file_actions_addopen( &actions, 0, "/dev/null", O_RDWR, 0 );
++        posix_spawn_file_actions_addopen( &actions, 1, "/dev/null", O_RDWR, 0 );
++    }
++    else
++    {
++        if (stdin_fd == -1) posix_spawn_file_actions_addopen( &actions, 0, "/dev/null", O_RDWR, 0 );
++        else if (stdin_fd) posix_spawn_file_actions_adddup2( &actions, stdin_fd, 0 );
++        if (stdout_fd == -1) posix_spawn_file_actions_addopen( &actions, 1, "/dev/null", O_RDWR, 0 );
++        else if (stdout_fd != 1) posix_spawn_file_actions_adddup2( &actions, stdout_fd, 1 );
++    }
++    if (stdin_fd > 1) posix_spawn_file_actions_addclose( &actions, stdin_fd );
++    if (stdout_fd > 1 && stdout_fd != stdin_fd) posix_spawn_file_actions_addclose( &actions, stdout_fd );
++    if (unixdir != -1)
++    {
++        posix_spawn_file_actions_addfchdir_np( &actions, unixdir );
++        posix_spawn_file_actions_addclose( &actions, unixdir );
++    }
++
++    sigemptyset( &sigdefault );
++    sigaddset( &sigdefault, SIGPIPE );
++    posix_spawnattr_setsigdefault( &attr, &sigdefault );
++    posix_spawnattr_setflags( &attr, flags );
++
++    if (!(err = spawn_wineloader( &pid, argv, envp, &actions, &attr, machine ))) track_child( pid );
++    else WARN( "posix_spawn failed: %s\n", strerror( err ) );
++
++    posix_spawn_file_actions_destroy( &actions );
++    posix_spawnattr_destroy( &attr );
++    free( argv );
++    free( envp );
++    return err ? STATUS_NO_MEMORY : STATUS_SUCCESS;
++}
++#endif
++
++
+ /***********************************************************************
+  *           spawn_process
+  */
+@@ -415,6 +541,10 @@
+         isatty(1) && is_unix_console_handle( params->hStdOutput ))
+         stdout_fd = 1;
+ 
++#ifdef USE_SPAWN_LOADER
++    status = posix_spawn_process( params, socketfd, unixdir, winedebug, pe_info, stdin_fd, stdout_fd );
++    goto done;
++#endif
+     if (!(pid = fork()))  /* child */
+     {
+         if (!(pid = fork()))  /* grandchild */
+@@ -458,6 +588,9 @@
+     }
+     else status = STATUS_NO_MEMORY;
+ 
++#ifdef USE_SPAWN_LOADER
++done:
++#endif
+     if (stdin_fd != -1 && stdin_fd != 0) close( stdin_fd );
+     if (stdout_fd != -1 && stdout_fd != 1) close( stdout_fd );
+     return status;
+--- a/dlls/ntdll/unix/unix_private.h
++++ b/dlls/ntdll/unix/unix_private.h
+@@ -242,6 +242,13 @@
+                                   const struct pe_image_info *pe_info, DWORD *info_size );
+ extern char *get_alternate_wineloader( WORD machine );
+ extern NTSTATUS exec_wineloader( char **argv, int socketfd, const struct pe_image_info *pe_info );
++/* Without a preloader, processes can be spawned instead of forked and exec'd. */
++#if defined(__APPLE__) && defined(__x86_64__) && !defined(HAVE_WINE_PRELOADER)
++#define USE_SPAWN_LOADER
++#include <spawn.h>
++extern int spawn_wineloader( pid_t *pid, char **argv, char **envp, const posix_spawn_file_actions_t *actions,
++                             const posix_spawnattr_t *attr, WORD machine );
++#endif
+ extern NTSTATUS load_builtin( struct pe_mapping_info *pe_mapping, USHORT machine,
+                               SECTION_IMAGE_INFORMATION *info, void **module, SIZE_T *size,
+                               ULONG_PTR limit_low, ULONG_PTR limit_high, off_t offset );
