@@ -1,0 +1,24 @@
+--- a/dlls/ntdll/unix/system.c
++++ b/dlls/ntdll/unix/system.c
+@@ -3083,7 +3083,6 @@ static BOOL get_system_config_tz_info( RTL_DYNAMIC_TIME_ZONE_INFORMATION *tzi, i
+ {
+     char path[PATH_MAX];
+     const char *str;
+-    int len;
+ 
+     if ((str = getenv( "TZ" )))
+     {
+@@ -3092,10 +3091,9 @@ static BOOL get_system_config_tz_info( RTL_DYNAMIC_TIME_ZONE_INFORMATION *tzi, i
+     }
+ 
+     if (!realpath( "/etc/localtime", path )) return FALSE;
+-    len = sizeof( default_tzinfo_dir ) - 1;
+-    if (strncmp( path, default_tzinfo_dir, len )) return FALSE;
+-    if (path[len] != '/') return FALSE;
+-    return get_tz_info_from_zoneinfo_name( tzi, path + len + 1, year );
++    /* macOS resolves to a versioned directory such as /private/var/db/timezone/tz/<version>/zoneinfo */
++    if (!(str = strstr( path, "/zoneinfo/" ))) return FALSE;
++    return get_tz_info_from_zoneinfo_name( tzi, str + strlen("/zoneinfo/"), year );
+ }
+ 
+ static LONG64 get_current_tz_bias(void)

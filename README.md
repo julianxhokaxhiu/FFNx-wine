@@ -15,7 +15,7 @@ This repository contains no Microsoft software.
 
 ## Patches
 
-The base is unmodified upstream Wine source. Patches 0001 to 0003 work around Rosetta, which runs x86 programs on Apple Silicon. Patch 0004 speeds up builds:
+The base is unmodified upstream Wine source. Patches 0001 to 0003 work around Rosetta, which runs x86 programs on Apple Silicon. Patches 0004 and 0005 speed up builds:
 
 | Patch | Purpose |
 |---|---|

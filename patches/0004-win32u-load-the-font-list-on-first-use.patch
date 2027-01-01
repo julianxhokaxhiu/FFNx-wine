@@ -1,34 +1,62 @@
 --- a/dlls/win32u/font.c
 +++ b/dlls/win32u/font.c
-@@ -462,6 +462,11 @@
+@@ -462,6 +462,18 @@ static const struct nls_update_font_list
  
  static pthread_mutex_t font_lock = PTHREAD_MUTEX_INITIALIZER;
  
-+/* Loading the font list is expensive and most processes never use it, so it is
-+ * done by the public entry points that need it rather than at process startup. */
++/* Loading FreeType and the font list is expensive and most processes never use
++ * them, so it is done by the entry points that need them rather than at process
++ * startup. */
 +static pthread_once_t font_list_once = PTHREAD_ONCE_INIT;
 +static void load_font_list(void);
++
++static BOOL init_fonts(void)
++{
++    pthread_once( &font_list_once, load_font_list );
++    return font_funcs != NULL;
++}
 +
  #ifdef WORDS_BIGENDIAN
  #define GET_BE_WORD(x) (x)
  #define GET_BE_DWORD(x) (x)
-@@ -3452,6 +3457,7 @@
+@@ -3160,7 +3172,6 @@ static BOOL font_CreateDC( PHYSDEV *dev, LPCWSTR device, LPCWSTR output, const D
+ {
+     struct font_physdev *physdev;
+ 
+-    if (!font_funcs) return TRUE;
+     if (!(physdev = calloc( 1, sizeof(*physdev) ))) return FALSE;
+     push_dc_driver( dev, &physdev->dev, &font_driver );
+     return TRUE;
+@@ -3452,6 +3463,7 @@ static BOOL font_EnumFonts( PHYSDEV dev, LOGFONTW *lf, font_enum_proc proc, LPAR
  
      count = create_enum_charset_list( charset, enum_charsets );
  
-+    pthread_once( &font_list_once, load_font_list );
++    init_fonts();
      pthread_mutex_lock( &font_lock );
  
      if (lf && lf->lfFaceName[0])
-@@ -4581,6 +4587,7 @@
+@@ -4581,6 +4593,12 @@ static HFONT font_SelectFont( PHYSDEV dev, HFONT hfont, UINT *aa_flags )
          }
          TRACE( "DC transform %f %f %f %f\n", dcmat.eM11, dcmat.eM12, dcmat.eM21, dcmat.eM22 );
  
-+        pthread_once( &font_list_once, load_font_list );
++        if (!init_fonts())
++        {
++            if (prev) release_gdi_font( prev );
++            physdev->font = NULL;
++            return 0;
++        }
          pthread_mutex_lock( &font_lock );
  
          font = select_font( &lf, dcmat, can_use_bitmap );
-@@ -6724,32 +6731,20 @@
+@@ -6265,6 +6283,7 @@ ULONG WINAPI NtGdiMakeFontDir( DWORD embed, BYTE *buffer, UINT size, const WCHAR
+     if (path[len / sizeof(WCHAR) - 1]) return 0;
+     if (wcslen( path ) != len / sizeof(WCHAR) - 1) return 0;
+ 
++    if (!init_fonts()) return 0;
+     pthread_mutex_lock( &font_lock );
+     if (!(font = alloc_gdi_font( path, NULL, 0 ))) goto done;
+     font->lf.lfHeight = 100;
+@@ -6724,31 +6743,21 @@ static HKEY open_hkcu(void)
  }
  
  /***********************************************************************
@@ -59,11 +87,11 @@
 -
 -    if (!(font_funcs = init_freetype_lib()))
 -        return dpi;
--
++    if (!wine_fonts_key || !(font_funcs = init_freetype_lib())) return;
+ 
      load_system_bitmap_fonts();
      load_file_system_fonts();
-     font_funcs->load_fonts();
-@@ -6759,7 +6754,7 @@
+@@ -6759,7 +6768,7 @@ UINT font_init(void)
      name.Buffer = wine_font_mutexW;
      name.Length = name.MaximumLength = sizeof(wine_font_mutexW);
  
@@ -72,7 +100,7 @@
      NtWaitForSingleObject( mutex, FALSE, NULL );
  
      wine_fonts_cache_key = reg_create_key( wine_fonts_key, cacheW, sizeof(cacheW),
-@@ -6785,6 +6780,25 @@
+@@ -6785,6 +6794,24 @@ UINT font_init(void)
      load_system_links();
      dump_gdi_font_list();
      dump_gdi_font_subst();
@@ -94,31 +122,42 @@
 +    if (!dpi) return 96;
 +    update_codepage( dpi );
 +
-+    font_funcs = init_freetype_lib();
      return dpi;
  }
  
-@@ -6795,6 +6809,7 @@
+@@ -6794,7 +6821,7 @@ UINT font_init(void)
+ INT WINAPI NtGdiAddFontResourceW( const WCHAR *str, ULONG size, ULONG files, DWORD flags,
                                    DWORD tid, void *dv )
  {
-     if (!font_funcs) return 1;
-+    pthread_once( &font_list_once, load_font_list );
+-    if (!font_funcs) return 1;
++    if (!init_fonts()) return 1;
      return add_font_resource( str, flags );
  }
  
-@@ -6817,6 +6832,7 @@
+@@ -6813,7 +6840,7 @@ HANDLE WINAPI NtGdiAddFontMemResourceEx( void *ptr, DWORD size, void *dv, ULONG
+         RtlSetLastWin32Error(ERROR_INVALID_PARAMETER);
+         return NULL;
+     }
+-    if (!font_funcs) return NULL;
++    if (!init_fonts()) return NULL;
      if (!(copy = malloc( size ))) return NULL;
      memcpy( copy, ptr, size );
  
-+    pthread_once( &font_list_once, load_font_list );
-     pthread_mutex_lock( &font_lock );
-     num_fonts = font_funcs->add_mem_font( copy, size, ADDFONT_ALLOW_BITMAP | ADDFONT_ADD_RESOURCE );
-     pthread_mutex_unlock( &font_lock );
-@@ -6863,6 +6879,7 @@
+@@ -6862,7 +6889,7 @@ BOOL WINAPI NtGdiRemoveFontMemResourceEx( HANDLE handle )
+ BOOL WINAPI NtGdiRemoveFontResourceW( const WCHAR *str, ULONG size, ULONG files, DWORD flags,
                                        DWORD tid, void *dv )
  {
-     if (!font_funcs) return TRUE;
-+    pthread_once( &font_list_once, load_font_list );
+-    if (!font_funcs) return TRUE;
++    if (!init_fonts()) return TRUE;
      return remove_font_resource( str, flags );
  }
  
+@@ -6941,7 +6968,7 @@ BOOL WINAPI NtGdiGetRealizationInfo( HDC hdc, struct font_realization_info *info
+ BOOL WINAPI NtGdiGetRasterizerCaps( RASTERIZER_STATUS *status, UINT size )
+ {
+     status->nSize = sizeof(RASTERIZER_STATUS);
+-    status->wFlags = font_funcs ? (TT_AVAILABLE | TT_ENABLED) : 0;
++    status->wFlags = init_fonts() ? (TT_AVAILABLE | TT_ENABLED) : 0;
+     status->nLanguageID = 0;
+     return TRUE;
+ }
