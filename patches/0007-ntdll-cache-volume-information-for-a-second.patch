@@ -1,0 +1,57 @@
+--- a/dlls/ntdll/unix/file.c
++++ b/dlls/ntdll/unix/file.c
+@@ -2089,6 +2089,16 @@
+ 
+ static NTSTATUS get_mountmgr_fs_info( HANDLE handle, int fd, struct mountmgr_unix_drive *drive, ULONG size )
+ {
++    /* asking mountmgr is a round trip to another process, and some programs do it for every path */
++    static pthread_mutex_t cache_mutex = PTHREAD_MUTEX_INITIALIZER;
++    static struct
++    {
++        time_t time;
++        ULONGLONG data[64];
++    } cache[MAX_DOS_DRIVES];
++    ULONGLONG data[64];
++    time_t now = time( NULL );
++    BOOL hit = FALSE;
+     OBJECT_ATTRIBUTES attr;
+     UNICODE_STRING string;
+     char *unix_name;
+@@ -2112,13 +2122,36 @@
+     else
+         drive->letter = 'a' + letter;
+ 
++    if (letter != -1 && size <= sizeof(data))
++    {
++        mutex_lock( &cache_mutex );
++        if ((hit = (cache[letter].time == now))) memcpy( drive, cache[letter].data, size );
++        mutex_unlock( &cache_mutex );
++        if (hit) return STATUS_SUCCESS;
++    }
++
+     init_unicode_string( &string, MOUNTMGR_DEVICE_NAME );
+     InitializeObjectAttributes( &attr, &string, 0, NULL, NULL );
+     status = server_open_file_object( &mountmgr, GENERIC_READ | SYNCHRONIZE, &attr,
+                                       FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_SYNCHRONOUS_IO_NONALERT );
+     if (status) return status;
+ 
+-    status = sync_ioctl( mountmgr, IOCTL_MOUNTMGR_QUERY_UNIX_DRIVE, drive, sizeof(*drive), drive, size );
++    if (letter != -1 && size <= sizeof(data))
++    {
++        /* fetch the largest reply so that it can serve every caller */
++        memset( data, 0, sizeof(data) );
++        memcpy( data, drive, sizeof(*drive) );
++        status = sync_ioctl( mountmgr, IOCTL_MOUNTMGR_QUERY_UNIX_DRIVE, data, sizeof(*drive), data, sizeof(data) );
++        if (!status || status == STATUS_BUFFER_OVERFLOW)
++        {
++            memcpy( drive, data, size );
++            mutex_lock( &cache_mutex );
++            memcpy( cache[letter].data, data, sizeof(data) );
++            cache[letter].time = now;
++            mutex_unlock( &cache_mutex );
++        }
++    }
++    else status = sync_ioctl( mountmgr, IOCTL_MOUNTMGR_QUERY_UNIX_DRIVE, drive, sizeof(*drive), drive, size );
+     NtClose( mountmgr );
+     if (status == STATUS_BUFFER_OVERFLOW) status = STATUS_SUCCESS;
+     else if (status) WARN("failed to retrieve filesystem type from mountmgr, status %#x\n", status);

@@ -15,7 +15,7 @@ This repository contains no Microsoft software.
 
 ## Patches
 
-The base is unmodified upstream Wine source. Patches 0001 to 0003 work around Rosetta, which runs x86 programs on Apple Silicon. Patches 0004 to 0006 speed up builds:
+The base is unmodified upstream Wine source. Patches 0001 to 0003 work around Rosetta, which runs x86 programs on Apple Silicon. Patches 0004 to 0007 speed up builds:
 
 | Patch | Purpose |
 |---|---|
@@ -25,6 +25,7 @@ The base is unmodified upstream Wine source. Patches 0001 to 0003 work around Ro
 | [0004](patches/0004-win32u-load-the-font-list-on-first-use.patch) | Shortens process startup by loading FreeType and fonts only when a program first uses them. |
 | [0005](patches/0005-ntdll-find-the-system-time-zone-on-macos.patch) | Shortens process startup by finding the system time zone instead of searching all Windows time zones. macOS only. |
 | [0006](patches/0006-ntdll-spawn-processes-without-forking-on-macos.patch) | Shortens process creation by spawning the new process instead of forking the current one. Intel macOS builds only. |
+| [0007](patches/0007-ntdll-cache-volume-information-for-a-second.patch) | Speeds up file checks, mostly in MSYS2 tools, by reusing drive information for up to a second. |
 
 ## Releases
 
